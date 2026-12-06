@@ -15,7 +15,9 @@ from whatsapp import (
     send_file as whatsapp_send_file,
     send_image_from_url as whatsapp_send_image_from_url,
     send_audio_message as whatsapp_audio_voice_message,
-    download_media as whatsapp_download_media
+    download_media as whatsapp_download_media,
+    is_chat_allowed,
+    chat_not_allowed_message,
 )
 
 TRANSPORTS = ("streamable-http", "stdio")
@@ -296,6 +298,12 @@ def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
     Returns:
         A dictionary containing success status, a status message, and the file path if successful
     """
+    if not is_chat_allowed(chat_jid):
+        return {
+            "success": False,
+            "message": chat_not_allowed_message(chat_jid)
+        }
+
     file_path = whatsapp_download_media(message_id, chat_jid)
     
     if file_path:

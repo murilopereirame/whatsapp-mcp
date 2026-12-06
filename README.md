@@ -127,8 +127,26 @@ Configure it with flags or environment variables:
 | `--path` | `MCP_PATH` | `/mcp` | URL path of the MCP endpoint |
 | | `WHATSAPP_API_BASE_URL` | `http://localhost:8080/api` | REST API of the Go bridge |
 | | `WHATSAPP_DB_PATH` | `../whatsapp-bridge/store/messages.db` | SQLite message database written by the bridge |
+| | `WHATSAPP_ALLOWED_CHATS` | _(unset: all chats)_ | Restrict the server to these chats. See below |
 
 > *Security:* the HTTP endpoint has no authentication, and anyone who can reach it can read and send your WhatsApp messages. When binding to `0.0.0.0`, only expose it behind a reverse proxy or tunnel that adds authentication.
+
+### Restricting which chats the AI can access
+
+Set `WHATSAPP_ALLOWED_CHATS` to limit the MCP server to specific chats. It takes JIDs or phone numbers, separated by commas, semicolons or newlines. A phone number may include `+` and spaces. It is treated as the direct chat `<digits>@s.whatsapp.net`.
+
+```bash
+WHATSAPP_ALLOWED_CHATS="5511999999999, 120363000000000000@g.us" uv run main.py
+```
+
+When it is set:
+
+- Listing and search tools (`list_chats`, `list_messages`, `search_contacts`, `get_chat`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `get_message_context`) only return chats and messages from the allowed chats. Other chats are treated as if they did not exist.
+- Sending tools (`send_message`, `send_file`, `send_image_from_url`, `send_audio_message`) and `download_media` refuse any chat that is not allowed.
+
+When it is unset or empty, every chat is allowed.
+
+Use the exact JID shown by `list_chats` (run once without the restriction to find it). Some contacts appear under an `@lid` JID instead of their phone number. Those must be listed by that `@lid` JID. The restriction applies to the MCP server only. The Go bridge's REST API on port 8080 is not restricted, so keep it unreachable from outside.
 
 ## Architecture Overview
 

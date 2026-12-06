@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from datetime import datetime
 from dataclasses import dataclass
@@ -12,6 +13,49 @@ import audio
 
 MESSAGES_DB_PATH = os.environ.get("WHATSAPP_DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'whatsapp-bridge', 'store', 'messages.db')
 WHATSAPP_API_BASE_URL = os.environ.get("WHATSAPP_API_BASE_URL", "http://localhost:8080/api")
+
+
+def normalize_chat_jid(value: str) -> str:
+    """Turn a phone number or JID into a JID. A bare number becomes <digits>@s.whatsapp.net."""
+    value = (value or "").strip()
+    if "@" in value:
+        return value.lower()
+    digits = "".join(ch for ch in value if ch.isdigit())
+    return f"{digits}@s.whatsapp.net" if digits else ""
+
+
+def _parse_allowed_chats(raw: Optional[str]) -> Optional[frozenset]:
+    """Parse WHATSAPP_ALLOWED_CHATS: JIDs or phone numbers separated by commas, semicolons or newlines.
+
+    Unset or empty means every chat is allowed.
+    """
+    if not raw or not raw.strip():
+        return None
+    entries = (normalize_chat_jid(part) for part in re.split(r"[,;\n]+", raw))
+    return frozenset(entry for entry in entries if entry)
+
+
+# Chats the MCP server may read from and send to. None means no restriction.
+ALLOWED_CHATS = _parse_allowed_chats(os.environ.get("WHATSAPP_ALLOWED_CHATS"))
+
+
+def is_chat_allowed(chat_jid: str) -> bool:
+    """Whether the allowlist permits this chat (JID or phone number)."""
+    if ALLOWED_CHATS is None:
+        return True
+    return normalize_chat_jid(chat_jid) in ALLOWED_CHATS
+
+
+def chat_not_allowed_message(chat_jid: str) -> str:
+    return f"Chat {chat_jid} is not in the allowed chats list (WHATSAPP_ALLOWED_CHATS)"
+
+
+def _allowed_chats_clause(column: str) -> Tuple[str, list]:
+    """SQL condition restricting `column` to the allowed chats, or an empty string when unrestricted."""
+    if ALLOWED_CHATS is None:
+        return "", []
+    allowed = sorted(ALLOWED_CHATS)
+    return f"LOWER({column}) IN ({', '.join('?' for _ in allowed)})", allowed
 
 @dataclass
 class Message:
@@ -177,6 +221,11 @@ def list_messages(
         if query:
             where_clauses.append("LOWER(messages.content) LIKE LOWER(?)")
             params.append(f"%{query}%")
+
+        allowed_clause, allowed_params = _allowed_chats_clause("messages.chat_jid")
+        if allowed_clause:
+            where_clauses.append(allowed_clause)
+            params.extend(allowed_params)
             
         if where_clauses:
             query_parts.append("WHERE " + " AND ".join(where_clauses))
@@ -236,13 +285,14 @@ def get_message_context(
         conn = sqlite3.connect(MESSAGES_DB_PATH)
         cursor = conn.cursor()
         
-        # Get the target message first
-        cursor.execute("""
+        # Get the target message first (messages in chats outside the allowlist are treated as missing)
+        allowed_clause, allowed_params = _allowed_chats_clause("messages.chat_jid")
+        cursor.execute(f"""
             SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.chat_jid, messages.media_type
             FROM messages
             JOIN chats ON messages.chat_jid = chats.jid
-            WHERE messages.id = ?
-        """, (message_id,))
+            WHERE messages.id = ?{" AND " + allowed_clause if allowed_clause else ""}
+        """, (message_id, *allowed_params))
         msg_data = cursor.fetchone()
         
         if not msg_data:
@@ -355,6 +405,11 @@ def list_chats(
         if query:
             where_clauses.append("(LOWER(chats.name) LIKE LOWER(?) OR chats.jid LIKE ?)")
             params.extend([f"%{query}%", f"%{query}%"])
+
+        allowed_clause, allowed_params = _allowed_chats_clause("chats.jid")
+        if allowed_clause:
+            where_clauses.append(allowed_clause)
+            params.extend(allowed_params)
             
         if where_clauses:
             query_parts.append("WHERE " + " AND ".join(where_clauses))
@@ -402,7 +457,8 @@ def search_contacts(query: str) -> List[Contact]:
         # Split query into characters to support partial matching
         search_pattern = '%' +query + '%'
         
-        cursor.execute("""
+        allowed_clause, allowed_params = _allowed_chats_clause("jid")
+        cursor.execute(f"""
             SELECT DISTINCT 
                 jid,
                 name
@@ -410,9 +466,10 @@ def search_contacts(query: str) -> List[Contact]:
             WHERE 
                 (LOWER(name) LIKE LOWER(?) OR LOWER(jid) LIKE LOWER(?))
                 AND jid NOT LIKE '%@g.us'
+                {"AND " + allowed_clause if allowed_clause else ""}
             ORDER BY name, jid
             LIMIT 50
-        """, (search_pattern, search_pattern))
+        """, (search_pattern, search_pattern, *allowed_params))
         
         contacts = cursor.fetchall()
         
@@ -447,7 +504,8 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
         conn = sqlite3.connect(MESSAGES_DB_PATH)
         cursor = conn.cursor()
         
-        cursor.execute("""
+        allowed_clause, allowed_params = _allowed_chats_clause("c.jid")
+        cursor.execute(f"""
             SELECT DISTINCT
                 c.jid,
                 c.name,
@@ -457,10 +515,11 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
                 m.is_from_me as last_is_from_me
             FROM chats c
             JOIN messages m ON c.jid = m.chat_jid
-            WHERE m.sender = ? OR c.jid = ?
+            WHERE (m.sender = ? OR c.jid = ?)
+            {"AND " + allowed_clause if allowed_clause else ""}
             ORDER BY c.last_message_time DESC
             LIMIT ? OFFSET ?
-        """, (jid, jid, limit, page * limit))
+        """, (jid, jid, *allowed_params, limit, page * limit))
         
         chats = cursor.fetchall()
         
@@ -492,7 +551,8 @@ def get_last_interaction(jid: str) -> str:
         conn = sqlite3.connect(MESSAGES_DB_PATH)
         cursor = conn.cursor()
         
-        cursor.execute("""
+        allowed_clause, allowed_params = _allowed_chats_clause("c.jid")
+        cursor.execute(f"""
             SELECT 
                 m.timestamp,
                 m.sender,
@@ -504,10 +564,11 @@ def get_last_interaction(jid: str) -> str:
                 m.media_type
             FROM messages m
             JOIN chats c ON m.chat_jid = c.jid
-            WHERE m.sender = ? OR c.jid = ?
+            WHERE (m.sender = ? OR c.jid = ?)
+            {"AND " + allowed_clause if allowed_clause else ""}
             ORDER BY m.timestamp DESC
             LIMIT 1
-        """, (jid, jid))
+        """, (jid, jid, *allowed_params))
         
         msg_data = cursor.fetchone()
         
@@ -537,6 +598,8 @@ def get_last_interaction(jid: str) -> str:
 
 def get_chat(chat_jid: str, include_last_message: bool = True) -> Optional[Chat]:
     """Get chat metadata by JID."""
+    if not is_chat_allowed(chat_jid):
+        return None
     try:
         conn = sqlite3.connect(MESSAGES_DB_PATH)
         cursor = conn.cursor()
@@ -589,7 +652,8 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
         conn = sqlite3.connect(MESSAGES_DB_PATH)
         cursor = conn.cursor()
         
-        cursor.execute("""
+        allowed_clause, allowed_params = _allowed_chats_clause("c.jid")
+        cursor.execute(f"""
             SELECT 
                 c.jid,
                 c.name,
@@ -601,8 +665,9 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
             LEFT JOIN messages m ON c.jid = m.chat_jid 
                 AND c.last_message_time = m.timestamp
             WHERE c.jid LIKE ? AND c.jid NOT LIKE '%@g.us'
+            {"AND " + allowed_clause if allowed_clause else ""}
             LIMIT 1
-        """, (f"%{sender_phone_number}%",))
+        """, (f"%{sender_phone_number}%", *allowed_params))
         
         chat_data = cursor.fetchone()
         
@@ -630,6 +695,9 @@ def send_message(recipient: str, message: str) -> Tuple[bool, str]:
         # Validate input
         if not recipient:
             return False, "Recipient must be provided"
+
+        if not is_chat_allowed(recipient):
+            return False, chat_not_allowed_message(recipient)
         
         url = f"{WHATSAPP_API_BASE_URL}/send"
         payload = {
@@ -658,6 +726,9 @@ def send_file(recipient: str, media_path: str) -> Tuple[bool, str]:
         # Validate input
         if not recipient:
             return False, "Recipient must be provided"
+
+        if not is_chat_allowed(recipient):
+            return False, chat_not_allowed_message(recipient)
         
         if not media_path:
             return False, "Media path must be provided"
@@ -717,6 +788,8 @@ def send_image_from_url(recipient: str, image_url: str, caption: str = "") -> Tu
     """Download an image from a URL, send it via WhatsApp, then delete the downloaded file."""
     if not recipient:
         return False, "Recipient must be provided"
+    if not is_chat_allowed(recipient):
+        return False, chat_not_allowed_message(recipient)
     if not image_url:
         return False, "Image URL must be provided"
 
@@ -789,6 +862,9 @@ def send_audio_message(recipient: str, media_path: str) -> Tuple[bool, str]:
         # Validate input
         if not recipient:
             return False, "Recipient must be provided"
+
+        if not is_chat_allowed(recipient):
+            return False, chat_not_allowed_message(recipient)
         
         if not media_path:
             return False, "Media path must be provided"
@@ -834,6 +910,8 @@ def download_media(message_id: str, chat_jid: str) -> Optional[str]:
     Returns:
         The local file path if download was successful, None otherwise
     """
+    if not is_chat_allowed(chat_jid):
+        return None
     try:
         url = f"{WHATSAPP_API_BASE_URL}/download"
         payload = {

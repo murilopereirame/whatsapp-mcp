@@ -2,7 +2,10 @@ import sqlite3
 from datetime import datetime
 from dataclasses import dataclass
 from typing import Optional, List, Tuple
+import os
 import os.path
+import tempfile
+from urllib.parse import urlparse
 import requests
 import json
 import audio
@@ -683,6 +686,103 @@ def send_file(recipient: str, media_path: str) -> Tuple[bool, str]:
         return False, f"Error parsing response: {response.text}"
     except Exception as e:
         return False, f"Unexpected error: {str(e)}"
+
+# Image formats the bridge sends as WhatsApp image messages, keyed by MIME type
+IMAGE_MIME_EXTENSIONS = {
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/pjpeg": ".jpg",
+    "image/png": ".png",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+}
+IMAGE_URL_MAX_BYTES = 16 * 1024 * 1024  # WhatsApp's image size limit
+IMAGE_URL_TIMEOUT_SECONDS = 30
+
+
+def _image_extension(content_type: str, url: str) -> Optional[str]:
+    """Pick a file extension for a downloaded image from its Content-Type, falling back to the URL path."""
+    mime = (content_type or "").split(";")[0].strip().lower()
+    if mime in IMAGE_MIME_EXTENSIONS:
+        return IMAGE_MIME_EXTENSIONS[mime]
+    ext = os.path.splitext(urlparse(url).path)[1].lower()
+    if ext == ".jpeg":
+        ext = ".jpg"
+    if ext in set(IMAGE_MIME_EXTENSIONS.values()) and mime in ("", "application/octet-stream", "binary/octet-stream"):
+        return ext
+    return None
+
+
+def send_image_from_url(recipient: str, image_url: str, caption: str = "") -> Tuple[bool, str]:
+    """Download an image from a URL, send it via WhatsApp, then delete the downloaded file."""
+    if not recipient:
+        return False, "Recipient must be provided"
+    if not image_url:
+        return False, "Image URL must be provided"
+
+    parsed = urlparse(image_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False, f"Invalid image URL (must be http or https): {image_url}"
+
+    temp_path = None
+    try:
+        try:
+            with requests.get(image_url, stream=True, timeout=IMAGE_URL_TIMEOUT_SECONDS) as response:
+                if response.status_code != 200:
+                    return False, f"Error downloading image: HTTP {response.status_code}"
+
+                ext = _image_extension(response.headers.get("Content-Type", ""), response.url or image_url)
+                if ext is None:
+                    return False, (
+                        "URL does not point to a supported image "
+                        f"(Content-Type: {response.headers.get('Content-Type', 'unknown')}). "
+                        "Supported formats: JPEG, PNG, GIF, WebP"
+                    )
+
+                declared_length = response.headers.get("Content-Length")
+                if declared_length and declared_length.isdigit() and int(declared_length) > IMAGE_URL_MAX_BYTES:
+                    return False, f"Image is too large ({declared_length} bytes, limit {IMAGE_URL_MAX_BYTES})"
+
+                fd, temp_path = tempfile.mkstemp(prefix="whatsapp_image_", suffix=ext)
+                size = 0
+                with os.fdopen(fd, "wb") as f:
+                    for chunk in response.iter_content(chunk_size=64 * 1024):
+                        if not chunk:
+                            continue
+                        size += len(chunk)
+                        if size > IMAGE_URL_MAX_BYTES:
+                            return False, f"Image is too large (over {IMAGE_URL_MAX_BYTES} bytes)"
+                        f.write(chunk)
+
+                if size == 0:
+                    return False, "Downloaded image is empty"
+        except requests.RequestException as e:
+            return False, f"Error downloading image: {str(e)}"
+
+        url = f"{WHATSAPP_API_BASE_URL}/send"
+        payload = {
+            "recipient": recipient,
+            "message": caption or "",
+            "media_path": temp_path,
+        }
+        response = requests.post(url, json=payload)
+        if response.status_code == 200:
+            result = response.json()
+            return result.get("success", False), result.get("message", "Unknown response")
+        return False, f"Error: HTTP {response.status_code} - {response.text}"
+
+    except requests.RequestException as e:
+        return False, f"Request error: {str(e)}"
+    except json.JSONDecodeError:
+        return False, f"Error parsing response: {response.text}"
+    except Exception as e:
+        return False, f"Unexpected error: {str(e)}"
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
 
 def send_audio_message(recipient: str, media_path: str) -> Tuple[bool, str]:
     try:

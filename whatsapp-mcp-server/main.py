@@ -11,6 +11,7 @@ from whatsapp import (
     get_message_context as whatsapp_get_message_context,
     send_message as whatsapp_send_message,
     send_file as whatsapp_send_file,
+    send_image_from_url as whatsapp_send_image_from_url,
     send_audio_message as whatsapp_audio_voice_message,
     download_media as whatsapp_download_media
 )
@@ -198,6 +199,26 @@ def send_file(recipient: str, media_path: str) -> Dict[str, Any]:
     
     # Call the whatsapp_send_file function
     success, status_message = whatsapp_send_file(recipient, media_path)
+    return {
+        "success": success,
+        "message": status_message
+    }
+
+@mcp.tool()
+def send_image_from_url(recipient: str, image_url: str, caption: str = "") -> Dict[str, Any]:
+    """Send an image from a public URL via WhatsApp to the specified recipient. The server downloads the image,
+    sends it, and deletes the downloaded file afterwards. For group messages use the JID.
+
+    Args:
+        recipient: The recipient - either a phone number with country code but no + or other symbols,
+                 or a JID (e.g., "123456789@s.whatsapp.net" or a group JID like "123456789@g.us")
+        image_url: The http(s) URL of the image to send (JPEG, PNG, GIF or WebP)
+        caption: Optional caption to send with the image
+
+    Returns:
+        A dictionary containing success status and a status message
+    """
+    success, status_message = whatsapp_send_image_from_url(recipient, image_url, caption)
     return {
         "success": success,
         "message": status_message

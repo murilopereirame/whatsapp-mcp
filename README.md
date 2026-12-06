@@ -138,6 +138,7 @@ Claude can access the following tools to interact with WhatsApp:
 - **get_message_context**: Retrieve context around a specific message
 - **send_message**: Send a WhatsApp message to a specified phone number or group JID
 - **send_file**: Send a file (image, video, raw audio, document) to a specified recipient
+- **send_image_from_url**: Download an image from a URL, send it (with an optional caption) to a specified recipient, then delete the downloaded file
 - **send_audio_message**: Send an audio file as a WhatsApp voice message (requires the file to be an .ogg opus file or ffmpeg must be installed)
 - **download_media**: Download media from a WhatsApp message and get the local file path
 
@@ -150,6 +151,7 @@ The MCP server supports both sending and receiving various media types:
 You can send various media types to your WhatsApp contacts:
 
 - **Images, Videos, Documents**: Use the `send_file` tool to share any supported media type.
+- **Images from a link**: Use the `send_image_from_url` tool with an http(s) image URL (JPEG, PNG, GIF or WebP, up to 16 MB). The server downloads the image to a temporary file, sends it, and deletes the file afterwards.
 - **Voice Messages**: Use the `send_audio_message` tool to send audio files as playable WhatsApp voice messages.
   - For optimal compatibility, audio files should be in `.ogg` Opus format.
   - With FFmpeg installed, the system will automatically convert other audio formats (MP3, WAV, etc.) to the required format.

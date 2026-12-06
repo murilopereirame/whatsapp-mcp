@@ -59,7 +59,9 @@ Here's an example of what you can do when it's connected to Claude.
            "--directory",
            "{{PATH_TO_SRC}}/whatsapp-mcp/whatsapp-mcp-server", // cd into the repo, run `pwd` and enter the output here + "/whatsapp-mcp-server"
            "run",
-           "main.py"
+           "main.py",
+           "--transport",
+           "stdio"
          ]
        }
      }
@@ -105,6 +107,28 @@ If you're running this project on Windows, be aware that `go-sqlite3` requires *
 Without this setup, you'll likely run into errors like:
 
 > `Binary was compiled with 'CGO_ENABLED=0', go-sqlite3 requires cgo to work.`
+
+### Running over Streamable HTTP
+
+By default the MCP server serves the [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http) transport at `http://127.0.0.1:8000/mcp`. This lets remote clients (for example a claude.ai custom connector, or a server running in Docker) connect over HTTP. Claude Desktop and Cursor launch the server themselves, so their config above passes `--transport stdio`.
+
+```bash
+cd whatsapp-mcp-server
+uv run main.py
+```
+
+Configure it with flags or environment variables:
+
+| Flag | Environment variable | Default | Description |
+|---|---|---|---|
+| `--transport` | `MCP_TRANSPORT` | `streamable-http` | `streamable-http` or `stdio` |
+| `--host` | `MCP_HOST` | `127.0.0.1` | Interface to bind. Use `0.0.0.0` inside Docker |
+| `--port` | `MCP_PORT` | `8000` | HTTP port |
+| `--path` | `MCP_PATH` | `/mcp` | URL path of the MCP endpoint |
+| | `WHATSAPP_API_BASE_URL` | `http://localhost:8080/api` | REST API of the Go bridge |
+| | `WHATSAPP_DB_PATH` | `../whatsapp-bridge/store/messages.db` | SQLite message database written by the bridge |
+
+> *Security:* the HTTP endpoint has no authentication, and anyone who can reach it can read and send your WhatsApp messages. When binding to `0.0.0.0`, only expose it behind a reverse proxy or tunnel that adds authentication.
 
 ## Architecture Overview
 

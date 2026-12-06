@@ -1,3 +1,5 @@
+import argparse
+import os
 from typing import List, Dict, Any, Optional
 from mcp.server.fastmcp import FastMCP
 from whatsapp import (
@@ -16,8 +18,49 @@ from whatsapp import (
     download_media as whatsapp_download_media
 )
 
+TRANSPORTS = ("streamable-http", "stdio")
+
+
+def parse_args() -> argparse.Namespace:
+    """Read transport settings from the command line, falling back to environment variables."""
+    parser = argparse.ArgumentParser(description="WhatsApp MCP server")
+    parser.add_argument(
+        "--transport",
+        choices=TRANSPORTS,
+        default=os.environ.get("MCP_TRANSPORT", "streamable-http"),
+        help="MCP transport (env: MCP_TRANSPORT, default: streamable-http)",
+    )
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("MCP_HOST", "127.0.0.1"),
+        help="Host to bind for streamable-http; use 0.0.0.0 inside Docker (env: MCP_HOST, default: 127.0.0.1)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("MCP_PORT", "8000")),
+        help="Port for streamable-http (env: MCP_PORT, default: 8000)",
+    )
+    parser.add_argument(
+        "--path",
+        default=os.environ.get("MCP_PATH", "/mcp"),
+        help="URL path of the MCP endpoint (env: MCP_PATH, default: /mcp)",
+    )
+    args = parser.parse_args()
+    if args.transport not in TRANSPORTS:
+        parser.error(f"invalid MCP_TRANSPORT {args.transport!r}; choose from {', '.join(TRANSPORTS)}")
+    return args
+
+
+args = parse_args()
+
 # Initialize FastMCP server
-mcp = FastMCP("whatsapp")
+mcp = FastMCP(
+    "whatsapp",
+    host=args.host,
+    port=args.port,
+    streamable_http_path=args.path,
+)
 
 @mcp.tool()
 def search_contacts(query: str) -> List[Dict[str, Any]]:
@@ -269,4 +312,4 @@ def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
 
 if __name__ == "__main__":
     # Initialize and run the server
-    mcp.run(transport='stdio')
+    mcp.run(transport=args.transport)
